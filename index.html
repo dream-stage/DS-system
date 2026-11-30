@@ -861,17 +861,132 @@
         }
         
         function normalizeDateStr(dStr) {
-            if (!dStr) return '';
-            if (/^\d{4}-\d{2}-\d{2}$/.test(dStr)) return dStr;
-            if (dStr.includes('/')) {
-                const p = dStr.split('/');
-                if (p.length === 3) return `${p[0]}-${p[1].padStart(2,'0')}-${p[2].padStart(2,'0')}`;
+            if (dStr === null || dStr === undefined || dStr === '') return '';
+            
+            // Dateオブジェクトが直接渡された場合
+            if (dStr instanceof Date && !isNaN(dStr.getTime())) {
+                return `${dStr.getFullYear()}-${String(dStr.getMonth() + 1).padStart(2, '0')}-${String(dStr.getDate()).padStart(2, '0')}`;
             }
+
+            // 数値（スプレッドシートの日付シリアル値やYYYYMMDD）の場合
+            if (typeof dStr === 'number') {
+                if (dStr >= 20000101 && dStr <= 20991231) {
+                    const s = String(Math.floor(dStr));
+                    return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+                }
+                if (dStr > 20000 && dStr < 80000) {
+                    const utcDays = Math.floor(dStr - 25569);
+                    const dateObj = new Date(utcDays * 86400 * 1000);
+                    if (!isNaN(dateObj.getTime())) {
+                        return `${dateObj.getUTCFullYear()}-${String(dateObj.getUTCMonth() + 1).padStart(2, '0')}-${String(dateObj.getUTCDate()).padStart(2, '0')}`;
+                    }
+                }
+            }
+
+            // 不可視文字除去＆全角数字・記号の半角化
+            let s = String(dStr)
+                .replace(/[\u200B-\u200D\uFEFF]/g, '')
+                .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+                .replace(/[／．・]/g, '/')
+                .replace(/[－ー―]/g, '-')
+                .trim();
+
+            if (!s) return '';
+
+            // 文字列化されたシリアル値 (例: "46235")
+            if (/^\d{5}(\.\d+)?$/.test(s)) {
+                const num = parseFloat(s);
+                if (num > 20000 && num < 80000) {
+                    const utcDays = Math.floor(num - 25569);
+                    const dateObj = new Date(utcDays * 86400 * 1000);
+                    if (!isNaN(dateObj.getTime())) {
+                        return `${dateObj.getUTCFullYear()}-${String(dateObj.getUTCMonth() + 1).padStart(2, '0')}-${String(dateObj.getUTCDate()).padStart(2, '0')}`;
+                    }
+                }
+            }
+
+            // 8桁連続数字 (例: 20260801)
+            if (/^20\d{6}$/.test(s)) {
+                return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+            }
+
+            // ISO形式 (例: 2026-07-31T15:00:00.000Z) はローカルタイムゾーンで解釈して日付ズレを防止
+            if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+                const d = new Date(s);
+                if (!isNaN(d.getTime())) {
+                    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                }
+            }
+
+            // 和暦 (例: 令和8年8月1日, R8.8.1, R8/8/1)
+            const warekiMatch = s.match(/(?:令和|R)\s*(\d{1,2})[年/\-.](\d{1,2})[月/\-.](\d{1,2})/i);
+            if (warekiMatch) {
+                const year = 2018 + parseInt(warekiMatch[1], 10);
+                const month = warekiMatch[2].padStart(2, '0');
+                const day = warekiMatch[3].padStart(2, '0');
+                return `${year}-${month}-${day}`;
+            }
+
+            // 4桁年 + 月 + 日 (スラッシュ、ハイフン、ドット、年月日、時刻・曜日付きに対応)
+            const ymdMatch = s.match(/(\d{4})[年/\-.](\d{1,2})[月/\-.](\d{1,2})/);
+            if (ymdMatch) {
+                return `${ymdMatch[1]}-${ymdMatch[2].padStart(2, '0')}-${ymdMatch[3].padStart(2, '0')}`;
+            }
+
+            // 2桁年 + 月 + 日 (例: 26/8/1, 26-08-01)
+            const shortYmdMatch = s.match(/(?:^|[^\d])(\d{2})[/\-.](\d{1,2})[/\-.](\d{1,2})(?:$|[^\d])/);
+            if (shortYmdMatch) {
+                const y = parseInt(shortYmdMatch[1], 10);
+                const fullYear = y >= 70 ? 1900 + y : 2000 + y;
+                return `${fullYear}-${shortYmdMatch[2].padStart(2, '0')}-${shortYmdMatch[3].padStart(2, '0')}`;
+            }
+
+            // 年が省略された月日 (例: 8/1, 08/01, 8月1日, 8/1(土)) -> 現在選択中の年または今年の年を補完
+            const mdMatch = s.match(/(?:^|[^\d])(\d{1,2})[月/\-.](\d{1,2})日?(?:$|[^\d])/);
+            if (mdMatch) {
+                const m = parseInt(mdMatch[1], 10);
+                const d = parseInt(mdMatch[2], 10);
+                if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                    const baseYear = (typeof state !== 'undefined' && state.selectedDate)
+                        ? state.selectedDate.slice(0, 4)
+                        : String(new Date().getFullYear());
+                    return `${baseYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                }
+            }
+
+            // 英語月表記などの標準Dateパースフォールバック
             try {
-                const d = new Date(dStr);
-                if (!isNaN(d.getTime())) return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+                const d = new Date(s);
+                if (!isNaN(d.getTime()) && d.getFullYear() >= 2000 && d.getFullYear() <= 2099) {
+                    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                }
             } catch(e) {}
-            return dStr;
+
+            return s;
+        }
+
+        function isValidYMD(str) {
+            return typeof str === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(str);
+        }
+
+        function extractScheduleDate(s) {
+            if (!s || typeof s !== 'object') return '';
+            const priorityKeys = ['date', '日付', '訪店日', '実施日', '予定日', '日程', '開催日', '年月日'];
+            for (const key of priorityKeys) {
+                if (s[key] !== undefined && s[key] !== null && s[key] !== '') {
+                    const norm = normalizeDateStr(s[key]);
+                    if (isValidYMD(norm)) return norm;
+                }
+            }
+            for (const key of Object.keys(s)) {
+                if (['id', 'lat', 'lng', 'targetTime', 'checkinTime', 'checkoutTime', 'memo', 'phone'].includes(key)) continue;
+                const val = s[key];
+                if (val === null || val === undefined || val === '') continue;
+                if (typeof val === 'string' && /^\d{1,2}:\d{2}/.test(val.trim())) continue;
+                const norm = normalizeDateStr(val);
+                if (isValidYMD(norm)) return norm;
+            }
+            return normalizeDateStr(s.date || '');
         }
 
         const state = {
@@ -1892,14 +2007,21 @@
         async function fetchFromGas(bg = false) {
             if (isFetching) return; isFetching = true;
             try {
-                const res = await callGasApi('fetchAll', {}, bg); 
-                if (res.data) {
+                let res = await callGasApi('fetchAll', {}, bg);
+                if (!res || !res.data) {
+                    const sep = state.gasUrl.includes('?') ? '&' : '?';
+                    const getRes = await fetch(`${state.gasUrl}${sep}action=fetchAll&_t=${Date.now()}`);
+                    if (getRes.ok) res = await getRes.json();
+                }
+                if (res && res.data) {
                     if (res.data.schedules) {
                         const usedIds = new Set();
                         
                         const groupedDuplicates = {};
                         res.data.schedules.forEach(s => {
-                            const key = s.date + '_' + s.area + '_' + s.company + '_' + s.store + '_' + s.staff + '_' + s.taskType + '_' + s.status;
+                            const normDate = extractScheduleDate(s);
+                            s.date = normDate;
+                            const key = normDate + '_' + (s.area || '') + '_' + (s.company || '') + '_' + (s.store || '') + '_' + (s.staff || '') + '_' + (s.taskType || '') + '_' + (s.status || '');
                             if (!groupedDuplicates[key]) groupedDuplicates[key] = [];
                             groupedDuplicates[key].push(s);
                         });
@@ -1920,7 +2042,7 @@
                             usedIds.add(sid);
                             s.id = sid;
                             
-                            s.date = normalizeDateStr(s.date);
+                            s.date = extractScheduleDate(s);
                             s.targetTime = formatTimeStr(s.targetTime);
                             s.checkinTime = formatTimeStr(s.checkinTime);
                             s.checkoutTime = formatTimeStr(s.checkoutTime);
@@ -1935,8 +2057,26 @@
                     if (res.data.stores) state.stores = res.data.stores;
                     if (res.data.staffs) state.staffs = res.data.staffs;
                     if (res.data.areas) state.areas = res.data.areas;
+
+                    // 現在選択中の日付に予定が0件で、他の日付に有効な予定がある場合は近い日付へ自動切替
+                    if (!bg && state.schedules.length > 0) {
+                        const hasCurrentDate = state.schedules.some(s => s.date === state.selectedDate);
+                        if (!hasCurrentDate) {
+                            const validDates = Array.from(new Set(state.schedules.map(s => s.date).filter(isValidYMD))).sort();
+                            if (validDates.length > 0) {
+                                const today = getSafeLocalDateStr();
+                                const upcoming = validDates.find(d => d >= today);
+                                state.selectedDate = upcoming || validDates[validDates.length - 1];
+                                updateDateDisplays();
+                            }
+                        }
+                    }
+
                     renderAll(); 
-                    if(!bg) showToast('✅ 取得完了');
+                    if(!bg) {
+                        const validCount = state.schedules.filter(s => isValidYMD(s.date)).length;
+                        showToast(`✅ 取得完了（全${state.schedules.length}件 / 日付認識${validCount}件 / 表示日:${state.selectedDate}）`);
+                    }
                     updateLastSyncTime();
                 }
             } catch(e) { 
@@ -2043,6 +2183,14 @@ function doPost(e) {
 }
 
 function doGet(e) {
+  if (e && e.parameter && (e.parameter.action === 'fetchAll' || e.parameter.action === 'getAll')) {
+    const data = loadDataFromSheets();
+    const json = JSON.stringify({ status: 'success', data: data });
+    if (e.parameter.callback) {
+      return ContentService.createTextOutput(e.parameter.callback + '(' + json + ')').setMimeType(ContentService.MimeType.JAVASCRIPT);
+    }
+    return ContentService.createTextOutput(json).setMimeType(ContentService.MimeType.JSON);
+  }
   return ContentService.createTextOutput("DS system GAS API is running.");
 }
 
@@ -2051,6 +2199,69 @@ function getOrCreateSheet(sheetName) {
   let sheet = ss.getSheetByName(sheetName);
   if (!sheet) sheet = ss.insertSheet(sheetName);
   return sheet;
+}
+
+function normalizeGasDateStr(rawVal, displayVal) {
+  if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+    return Utilities.formatDate(rawVal, "JST", "yyyy-MM-dd");
+  }
+  if (typeof rawVal === 'number') {
+    if (rawVal >= 20000101 && rawVal <= 20991231) {
+      const s = String(Math.floor(rawVal));
+      return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
+    }
+    if (rawVal > 20000 && rawVal < 80000) {
+      const d = new Date(Math.round((rawVal - 25569) * 86400 * 1000));
+      if (!isNaN(d.getTime())) {
+        return Utilities.formatDate(d, "UTC", "yyyy-MM-dd");
+      }
+    }
+  }
+  const candidates = [displayVal, rawVal];
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const val = candidates[idx];
+    if (val === null || val === undefined || val === '') continue;
+    let s = String(val)
+      .replace(/[\\u200B-\\u200D\\uFEFF]/g, '')
+      .replace(/[０-９]/g, function(ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); })
+      .replace(/[／．・]/g, '/')
+      .replace(/[－ー―]/g, '-')
+      .trim();
+    if (!s || s.indexOf('###') !== -1) continue;
+
+    if (/^20\\d{6}$/.test(s)) {
+      return s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8);
+    }
+    const wareki = s.match(/(?:令和|R)\\s*(\\d{1,2})[年/\\-.](\\d{1,2})[月/\\-.](\\d{1,2})/i);
+    if (wareki) {
+      const y = 2018 + parseInt(wareki[1], 10);
+      return y + '-' + ('0' + wareki[2]).slice(-2) + '-' + ('0' + wareki[3]).slice(-2);
+    }
+    const ymd = s.match(/(\\d{4})[年/\\-.](\\d{1,2})[月/\\-.](\\d{1,2})/);
+    if (ymd) {
+      return ymd[1] + '-' + ('0' + ymd[2]).slice(-2) + '-' + ('0' + ymd[3]).slice(-2);
+    }
+    const shortYmd = s.match(/(?:^|[^\\d])(\\d{2})[/\\-.](\\d{1,2})[/\\-.](\\d{1,2})(?:$|[^\\d])/);
+    if (shortYmd) {
+      const yNum = parseInt(shortYmd[1], 10);
+      const fullY = yNum >= 70 ? 1900 + yNum : 2000 + yNum;
+      return fullY + '-' + ('0' + shortYmd[2]).slice(-2) + '-' + ('0' + shortYmd[3]).slice(-2);
+    }
+    const md = s.match(/(?:^|[^\\d])(\\d{1,2})[月/\\-.](\\d{1,2})日?(?:$|[^\\d])/);
+    if (md) {
+      const m = parseInt(md[1], 10);
+      const d = parseInt(md[2], 10);
+      if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        const curY = Utilities.formatDate(new Date(), "JST", "yyyy");
+        return curY + '-' + ('0' + m).slice(-2) + '-' + ('0' + d).slice(-2);
+      }
+    }
+    const parsed = new Date(s);
+    if (!isNaN(parsed.getTime()) && parsed.getFullYear() >= 2000 && parsed.getFullYear() <= 2099) {
+      return Utilities.formatDate(parsed, "JST", "yyyy-MM-dd");
+    }
+  }
+  return String(rawVal || '').trim();
 }
 
 function saveDataToSheets(data) {
@@ -2102,28 +2313,85 @@ function loadDataFromSheets() {
   const result = { schedules: [], staffs: [], stores: {} };
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   
-  const schedSheet = ss.getSheetByName('訪店予定_進捗');
+  let schedSheet = ss.getSheetByName('訪店予定_進捗');
+  if (!schedSheet) {
+    const allSheets = ss.getSheets();
+    for (let sIdx = 0; sIdx < allSheets.length; sIdx++) {
+      const sName = allSheets[sIdx].getName();
+      if (sName !== 'メンバーマスタ' && sName !== '店舗マスタ') {
+        schedSheet = allSheets[sIdx];
+        break;
+      }
+    }
+  }
   if (schedSheet) {
-    const data = schedSheet.getDataRange().getValues();
-    for (let i = 1; i < data.length; i++) {
+    const range = schedSheet.getDataRange();
+    const data = range.getValues();
+    const displayData = range.getDisplayValues();
+    
+    let headerRowIdx = 0;
+    let colMap = { id: 0, date: 1, status: 2, area: 3, company: 4, store: 5, taskType: 6, staff: 7, targetTime: 8, checkinTime: 9, checkoutTime: 10, lat: 11, lng: 12, memo: 14 };
+    for (let r = 0; r < Math.min(5, data.length); r++) {
+      const rowLabels = data[r].map(function(c) { return String(c || '').trim(); });
+      const dateCol = rowLabels.findIndex(function(h) { return h === '日付' || h === '訪店日' || h === '実施日' || h === '予定日' || h === '日程' || h === '年月日'; });
+      const storeCol = rowLabels.findIndex(function(h) { return h === '店舗名' || h === '店舗'; });
+      if (dateCol !== -1 || storeCol !== -1) {
+        headerRowIdx = r;
+        const findCol = function(names, fallback) {
+          const idx = rowLabels.findIndex(function(h) { return names.indexOf(h) !== -1; });
+          return idx !== -1 ? idx : fallback;
+        };
+        colMap = {
+          id: findCol(['ID', '管理ID'], 0),
+          date: dateCol !== -1 ? dateCol : 1,
+          status: findCol(['ステータス', '状態'], 2),
+          area: findCol(['エリア', '都道府県'], 3),
+          company: findCol(['企業名', '企業'], 4),
+          store: storeCol !== -1 ? storeCol : 5,
+          taskType: findCol(['種別', '業務種別'], 6),
+          staff: findCol(['担当者', '担当', 'スタッフ'], 7),
+          targetTime: findCol(['入店予定時間', '予定時間', '入店予定'], 8),
+          checkinTime: findCol(['入店時間', '入店'], 9),
+          checkoutTime: findCol(['退店時間', '退店'], 10),
+          lat: findCol(['緯度'], 11),
+          lng: findCol(['経度'], 12),
+          memo: findCol(['連絡事項', 'メモ', '備考'], 14)
+        };
+        break;
+      }
+    }
+
+    for (let i = headerRowIdx + 1; i < data.length; i++) {
+      const rowHasContent = data[i].some(function(cell) { return cell !== '' && cell !== null && cell !== undefined; });
+      if (!rowHasContent) continue;
+
       let memoVal = '';
-      if (data[i].length > 14) memoVal = String(data[i][14]);
+      if (data[i].length > colMap.memo && data[i][colMap.memo] !== undefined) memoVal = String(data[i][colMap.memo]);
       else if (data[i].length > 13 && String(data[i][13]).indexOf('HYPERLINK') === -1 && String(data[i][13]).indexOf('📍') === -1) memoVal = String(data[i][13]);
 
-      let rawDate = data[i][1];
-      let dateStr = rawDate instanceof Date ? Utilities.formatDate(rawDate, "JST", "yyyy-MM-dd") : String(rawDate);
+      let dateStr = normalizeGasDateStr(data[i][colMap.date], displayData[i][colMap.date]);
+      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(dateStr)) {
+        for (let c = 0; c < data[i].length; c++) {
+          if (c === colMap.id || c === colMap.targetTime || c === colMap.checkinTime || c === colMap.checkoutTime || c === colMap.lat || c === colMap.lng) continue;
+          const tryDate = normalizeGasDateStr(data[i][c], displayData[i][c]);
+          if (/^\\d{4}-\\d{2}-\\d{2}$/.test(tryDate)) {
+            dateStr = tryDate;
+            break;
+          }
+        }
+      }
 
-      let rawTarget = data[i][8];
-      let targetStr = rawTarget instanceof Date ? Utilities.formatDate(rawTarget, "JST", "HH:mm") : String(rawTarget);
-      let rawCheckin = data[i][9];
-      let checkinStr = rawCheckin instanceof Date ? Utilities.formatDate(rawCheckin, "JST", "HH:mm") : String(rawCheckin);
-      let rawCheckout = data[i][10];
-      let checkoutStr = rawCheckout instanceof Date ? Utilities.formatDate(rawCheckout, "JST", "HH:mm") : String(rawCheckout);
+      let rawTarget = data[i][colMap.targetTime];
+      let targetStr = rawTarget instanceof Date ? Utilities.formatDate(rawTarget, "JST", "HH:mm") : String(rawTarget || '');
+      let rawCheckin = data[i][colMap.checkinTime];
+      let checkinStr = rawCheckin instanceof Date ? Utilities.formatDate(rawCheckin, "JST", "HH:mm") : String(rawCheckin || '');
+      let rawCheckout = data[i][colMap.checkoutTime];
+      let checkoutStr = rawCheckout instanceof Date ? Utilities.formatDate(rawCheckout, "JST", "HH:mm") : String(rawCheckout || '');
 
       result.schedules.push({
-        id: String(data[i][0]), date: dateStr, status: String(data[i][2]), area: String(data[i][3]), company: String(data[i][4]), store: String(data[i][5]),
-        taskType: String(data[i][6]), staff: String(data[i][7]), targetTime: targetStr, checkinTime: checkinStr, checkoutTime: checkoutStr,
-        lat: data[i][11], lng: data[i][12], memo: memoVal
+        id: String(data[i][colMap.id] || ''), date: dateStr, status: String(data[i][colMap.status] || '未入店'), area: String(data[i][colMap.area] || ''), company: String(data[i][colMap.company] || ''), store: String(data[i][colMap.store] || ''),
+        taskType: String(data[i][colMap.taskType] || ''), staff: String(data[i][colMap.staff] || ''), targetTime: targetStr, checkinTime: checkinStr, checkoutTime: checkoutStr,
+        lat: data[i][colMap.lat] || '', lng: data[i][colMap.lng] || '', memo: memoVal
       });
     }
   }
