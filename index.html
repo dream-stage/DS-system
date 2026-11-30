@@ -2063,16 +2063,36 @@
             if (isFetching) return; isFetching = true;
             try {
                 let res = null;
+                const cacheBust = Date.now() + '_' + Math.random().toString(36).slice(2, 8);
                 try {
-                    res = await callGasApi('fetchAll', { _t: Date.now() }, true);
+                    const postUrl = state.gasUrl.includes('?')
+                        ? `${state.gasUrl}&_t=${cacheBust}`
+                        : `${state.gasUrl}?_t=${cacheBust}`;
+                    const postRes = await fetch(postUrl, {
+                        method: 'POST',
+                        redirect: 'follow',
+                        cache: 'no-store',
+                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                        body: JSON.stringify({ action: 'fetchAll', _t: cacheBust })
+                    });
+                    if (postRes.ok) {
+                        const rawText = await postRes.text();
+                        res = JSON.parse(rawText);
+                    }
                 } catch (postErr) {
                     res = null;
                 }
                 if (!res || !res.data) {
                     try {
                         const sep = state.gasUrl.includes('?') ? '&' : '?';
-                        const getRes = await fetch(`${state.gasUrl}${sep}action=fetchAll&_t=${Date.now()}`, { redirect: 'follow' });
-                        if (getRes.ok) res = await getRes.json();
+                        const getRes = await fetch(`${state.gasUrl}${sep}action=fetchAll&_t=${cacheBust}`, {
+                            redirect: 'follow',
+                            cache: 'no-store'
+                        });
+                        if (getRes.ok) {
+                            const rawText = await getRes.text();
+                            res = JSON.parse(rawText);
+                        }
                     } catch (getErr) {
                         res = null;
                     }
