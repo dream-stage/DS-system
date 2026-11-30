@@ -1061,7 +1061,7 @@
             return sortAreas(base).filter(a => a !== '未設定エリア');
         }
 
-        function updateRoleSelectOptions(id, currRole, selRole, isNew) {
+        function updateRoleSelectOptions(id, currRole, selRole) {
             const sel = document.getElementById(id);
             if (!sel) return;
             let opts = '';
@@ -1079,7 +1079,7 @@
             if (id.length > 0 && id.length < 4) id = id.padStart(4, '0');
             const pw = normalizeInput(document.getElementById('login-pw').value);
             
-            let staff = state.staffs.find(s => (s.id.padStart(4,'0') === id && normalizeInput(s.password) === pw));
+            let staff = state.staffs.find(s => (String(s.id).padStart(4,'0') === id && normalizeInput(s.password) === pw));
             
             if (!staff && state.gasUrl) {
                 const origHtml = btn.innerHTML;
@@ -1088,7 +1088,7 @@
                 
                 try {
                     await fetchFromGas(true);
-                    staff = state.staffs.find(s => (s.id.padStart(4,'0') === id && normalizeInput(s.password) === pw));
+                    staff = state.staffs.find(s => (String(s.id).padStart(4,'0') === id && normalizeInput(s.password) === pw));
                 } catch(err) {
                     console.error("Login fetch error", err);
                 }
@@ -1116,8 +1116,6 @@
             state.currentUser = staff.name; state.currentUserId = staff.id;
             state.originalRole = staff.role === 'システム管理者' ? 'superadmin' : (staff.role === '管理者' ? 'admin' : 'staff');
             state.currentRole = state.originalRole;
-            
-            try { sessionStorage.removeItem('ds_logged_out'); } catch(err) {}
 
             updateRoleUI();
             state.selectedDate = getSafeLocalDateStr();
@@ -1235,7 +1233,14 @@
             let [tot, unv, ins, cmp, del] = [list.length, 0, 0, 0, 0];
             const currM = new Date().getHours() * 60 + new Date().getMinutes();
             list.forEach(s => {
-                if (s.status === '未入店') { unv++; if (s.targetTime) { const p=s.targetTime.split(':'); if (currM >= (p[0]*60+Number(p[1])+10)) del++; } }
+                if (s.status === '未入店') {
+                    unv++;
+                    const tStr = formatTimeStr(s.targetTime);
+                    if (tStr && /^\d{1,2}:\d{2}$/.test(tStr)) {
+                        const p = tStr.split(':');
+                        if (currM >= (parseInt(p[0], 10) * 60 + parseInt(p[1], 10) + 10)) del++;
+                    }
+                }
                 else if (s.status === '入店中') ins++;
                 else if (s.status === '退店済') cmp++;
             });
@@ -1301,24 +1306,23 @@
             updateDateDisplays();
             initGasScriptTemplate();
             
-            if (USER_GAS_URL && USER_GAS_URL.trim() !== '') {
-                state.gasUrl = USER_GAS_URL;
-                safeStorage.setItem('ds_gas_url', USER_GAS_URL);
+            const savedGasUrl = safeStorage.getItem('ds_gas_url');
+            if (savedGasUrl && savedGasUrl.trim() !== '') {
+                state.gasUrl = savedGasUrl.trim();
+            } else if (USER_GAS_URL && USER_GAS_URL.trim() !== '') {
+                state.gasUrl = USER_GAS_URL.trim();
+                safeStorage.setItem('ds_gas_url', state.gasUrl);
             } else {
-                const savedGasUrl = safeStorage.getItem('ds_gas_url');
-                state.gasUrl = savedGasUrl || '';
+                state.gasUrl = '';
             }
             
             const savedSheetUrl = safeStorage.getItem('ds_sheet_direct_url');
-            if (savedSheetUrl) {
-                state.sheetDirectUrl = savedSheetUrl;
-            } else {
-                state.sheetDirectUrl = USER_SHEET_DIRECT_URL || '';
-            }
+            state.sheetDirectUrl = savedSheetUrl ? savedSheetUrl.trim() : (USER_SHEET_DIRECT_URL || '');
             
             updateGasDot();
 
             const g = document.getElementById('gas-url-input'); if(g && state.gasUrl) g.value = state.gasUrl;
+            const sd = document.getElementById('sheet-direct-url-input'); if(sd && state.sheetDirectUrl) sd.value = state.sheetDirectUrl;
             
             if (state.gasUrl) {
                 fetchFromGas(true, true);
@@ -1340,7 +1344,6 @@
                 document.getElementById('login-id').value = '';
                 document.getElementById('login-pw').value = '';
             }, 100);
-            safeStorage.removeItem('ds_saved_user');
         });
 
         async function fetchRobustLocation(forceRefresh = false) {
@@ -1415,7 +1418,6 @@
 
         function logout() {
             state.currentUser = null; state.currentUserId = null; state.originalRole = null;
-            try { sessionStorage.setItem('ds_logged_out', 'true'); } catch(e) {}
             document.getElementById('app-shell').classList.add('hidden');
             document.getElementById('login-view').classList.remove('hidden');
             
@@ -1457,7 +1459,7 @@
                 
                 const ac = document.getElementById('member-area-container');
                 if (ac) ac.innerHTML = getMergedAreaOptions().map(a => `<label class="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium cursor-pointer"><input type="checkbox" name="new-member-area" value="${escapeHtml(a)}"> ${escapeHtml(a)}</label>`).join('');
-                updateRoleSelectOptions('member-role', state.currentRole, state.currentRole === 'superadmin' ? 'システム管理者' : 'メンバー', true);
+                updateRoleSelectOptions('member-role', state.currentRole, state.currentRole === 'superadmin' ? 'システム管理者' : 'メンバー');
                 lp.classList.add('hidden'); fp.classList.remove('hidden');
             } else { fp.classList.add('hidden'); lp.classList.remove('hidden'); renderMembers(); }
         }
@@ -1527,7 +1529,7 @@
             document.getElementById('edit-member-name').value = staff.name;
             document.getElementById('edit-member-furigana').value = staff.furigana || '';
             document.getElementById('edit-member-password').value = staff.password;
-            updateRoleSelectOptions('edit-member-role', state.currentRole, staff.role, false);
+            updateRoleSelectOptions('edit-member-role', state.currentRole, staff.role);
             
             const ac = document.getElementById('edit-member-area-container');
             const cA = getMemberAreaList(staff.area);
@@ -1877,6 +1879,10 @@
         function closeDetailModal() { document.getElementById('detail-modal').classList.add('hidden'); }
 
         function openEditScheduleModal() {
+            if (state.currentRole !== 'superadmin') {
+                showToast('システム管理者のみ編集できます', 'error');
+                return;
+            }
             const s = state.schedules.find(x => x.id === state.activeDetailId); if(!s) return;
             document.getElementById('edit-sched-id').value = s.id;
             document.getElementById('edit-sched-date').value = s.date;
@@ -1897,19 +1903,14 @@
                 ttInput.value = '';
             }
             
-            document.getElementById('edit-sched-memo').value = s.memo;
-            
-            const isRest = state.currentRole !== 'superadmin';
-            ['edit-sched-date', 'edit-sched-status', 'edit-sched-area', 'edit-sched-company', 'edit-sched-store', 'edit-sched-task-type'].forEach(id => {
-                document.getElementById(id).disabled = isRest;
-            });
-            
+            document.getElementById('edit-sched-memo').value = s.memo || '';
             document.getElementById('edit-schedule-modal').classList.remove('hidden');
         }
         function closeEditScheduleModal() { document.getElementById('edit-schedule-modal').classList.add('hidden'); }
         
         function handleUpdateSchedule(e) {
             e.preventDefault();
+            if (state.currentRole !== 'superadmin') { showToast('権限がありません', 'error'); return; }
             const btn = document.getElementById('edit-sched-submit-btn');
             if (btn.disabled) return;
             
@@ -1933,6 +1934,7 @@
             setTimeout(() => { btn.disabled = false; btn.innerHTML = orig; }, 1000);
         }
         function deleteCurrentDetailSchedule() {
+            if (state.currentRole !== 'superadmin') { showToast('権限がありません', 'error'); return; }
             showConfirmDialog('削除', '予定を削除しますか？', () => {
                 state.schedules = state.schedules.filter(s => s.id !== state.activeDetailId);
                 silentSyncAllToGas(); closeDetailModal(); renderAll();
@@ -1970,10 +1972,14 @@
             updateGasDot(); showToast('保存しました'); setTimeout(testGasConnection, 500);
         }
         function saveSheetDirectUrl() { 
-            state.sheetDirectUrl = document.getElementById('sheet-direct-url-input').value; 
+            state.sheetDirectUrl = document.getElementById('sheet-direct-url-input').value.trim(); 
             safeStorage.setItem('ds_sheet_direct_url', state.sheetDirectUrl);
+            showToast('スプレッドシートURLを保存しました');
         }
-        function openSpreadsheetDirect() { if (state.sheetDirectUrl) window.open(state.sheetDirectUrl, '_blank'); }
+        function openSpreadsheetDirect() {
+            if (state.sheetDirectUrl) window.open(state.sheetDirectUrl, '_blank');
+            else showToast('スプレッドシートURLが未設定です', 'error');
+        }
 
         function updateGasDot() {
             const dot = document.getElementById('sheets-status-dot'), lbl = document.getElementById('sheets-status-label');
@@ -2183,9 +2189,26 @@
         }
 
         function exportToCSV() {
+            const escCsv = val => `"${String(val ?? '').replace(/"/g, '""')}"`;
             let csv = '\uFEFFステータス,エリア,店舗名,種別,担当者,入店予定,入店,退店\n';
-            state.schedules.filter(s=>s.date===state.selectedDate).forEach(s => csv += `"${s.status}","${s.area}","${s.store}","${s.taskType}","${s.staff || '未定'}","${s.targetTime}","${s.checkinTime}","${s.checkoutTime}"\n`);
-            const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], {type:'text/csv'})); a.download = 'data.csv'; a.click();
+            state.schedules.filter(s => s.date === state.selectedDate).forEach(s => {
+                csv += [
+                    s.status,
+                    s.area,
+                    formatStoreName(s.company, s.store),
+                    s.taskType || '',
+                    s.staff || '未定',
+                    s.targetTime ? formatTimeStr(s.targetTime) : '',
+                    s.checkinTime ? formatTimeStr(s.checkinTime) : '',
+                    s.checkoutTime ? formatTimeStr(s.checkoutTime) : ''
+                ].map(escCsv).join(',') + '\n';
+            });
+            const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `DS_system_${state.selectedDate}.csv`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
 
         async function setupGasAlertTrigger() {
